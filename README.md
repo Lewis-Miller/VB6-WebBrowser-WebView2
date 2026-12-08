@@ -2,6 +2,8 @@
 
 Drop-in VB6 `UserControl` modeled on Microsoft's classic `ieframe.dll` `WebBrowser` control, backed by Edge WebView2 via wqweto's `cWebView2`. No OCX build or COM registration needed - add the source files straight to a VB6 Std-EXE project.
 
+![VB6 WebBrowser Control Demo](screenshot.png)
+
 ## Features
 
 - Classic `ieframe.dll` surface (`Navigate`, `Navigate2`, `GoBack`, `GoForward`, `GoHome`, `Refresh`, `Refresh2`, `Stop_`, `ExecWB`, `LocationURL`, `LocationName`, `Busy`, `ReadyState`, `Silent`, and navigation events)

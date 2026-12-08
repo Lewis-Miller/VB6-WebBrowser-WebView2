@@ -1,0 +1,21 @@
+# Upstream reference submodule/folder and original starter files
+cWebView2/
+Navigator.vbp
+Navigator.vbw
+web.gif
+
+# VBForums distribution readme and archive
+readme.txt
+*.zip
+
+# Build & IDE temp artifacts
+*.exe
+*.ocx
+*.dll.bak
+*.log
+*.vbw
+*.exp
+*.lib
+*.obj
+test/page.pdf
+test/screenshot.png

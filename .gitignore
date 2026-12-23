@@ -19,3 +19,4 @@ readme.txt
 *.obj
 test/page.pdf
 test/screenshot.png
+WebView2Loader*.dll

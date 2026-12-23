@@ -1,6 +1,6 @@
 # VB6-WebBrowser-WebView2
 
-Drop-in VB6 `UserControl` modeled on Microsoft's classic `ieframe.dll` `WebBrowser` control, backed by Edge WebView2 via wqweto's `cWebView2`. No OCX build or COM registration needed - add the source files straight to a VB6 Std-EXE project.
+Drop-in VB6 `UserControl` modeled on Microsoft's classic `ieframe.dll` `WebBrowser` control, backed by Edge WebView2 via wqweto's `cWebView2`. No OCX build, COM registration, or external DLL needed - it locates the installed Edge WebView2 Evergreen Runtime directly from the registry. Add the source files straight to a VB6 Std-EXE project.
 
 ![VB6 WebBrowser Control Demo](screenshot.png)
 
@@ -29,7 +29,6 @@ All files needed for a Std-EXE project sit in one folder:
 | `cWebView2.cls` | Plain VB6 WebView2 wrapper by wqweto |
 | `cWebView2Callback.cls` | Callback sink helper class for `cWebView2` |
 | `VBWebView2Impl.tlb` | Compile-time companion typelib (not needed at runtime) |
-| `WebView2Loader.dll` | Microsoft Edge WebView2 loader DLL (ship next to your EXE or in `\External`) |
 
 > Note: `cWebView2.cls` includes a small change in `NavigateWithWebResourceRequest` (`ContentStream As IUnknown`) so `WebBrowser.Navigate` can pass raw `PostData` streams.
 
@@ -42,7 +41,8 @@ All files needed for a Std-EXE project sit in one folder:
    - `cWebView2.cls`
    - `WebBrowser.ctl`
 4. Place `WebBrowser` from the Toolbox onto a Form.
-5. Put `WebView2Loader.dll` next to your compiled `.exe` (or in an `External\` subfolder, or any parent folder).
+
+`VBWebView2Impl.tlb` is only needed at compile time, so your compiled `.exe` has no extra DLLs to ship.
 
 ## Quick Start
 

@@ -23,7 +23,7 @@ Attribute VB_Exposed = False
 '   - cWebView2.cls
 '   - cWebView2Callback.cls
 '   - VBWebView2Impl.tlb (Project Reference)
-'   - WebView2Loader.dll (shipped next to compiled EXE or in \External)
+'   (Loads installed Evergreen WebView2 Runtime directly from registry)
 '=========================================================================
 Option Explicit
 
@@ -376,7 +376,7 @@ Public Function Initialize( _
         Exit Function
     End If
     If lBindRes <> 1 Then
-        m_sLastError = "WebView2 BindTo failed (Ensure WebView2 Runtime and WebView2Loader.dll are available)."
+        m_sLastError = "WebView2 BindTo failed (Ensure Microsoft Edge WebView2 Runtime is installed)."
         Set m_oWebView = Nothing
         m_bInitializing = False
         Exit Function

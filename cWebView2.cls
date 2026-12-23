@@ -16,8 +16,8 @@ Attribute VB_Exposed = False
 ' RC6-compatible replacement of vbRichClient6's cWebView2, built directly
 ' on the WebView2 COM API as internalized VB6-safe interfaces in
 ' VBWebView2Impl.tlb - no RC6.dll and no dependency on the original
-' WebView2 SDK typelib. Targets the Evergreen runtime via WebView2Loader.dll
-' deployed next to the exe. Blocking calls (BindTo, Navigate, jsRun,
+' WebView2 SDK typelib. Discovers the installed Evergreen runtime from the
+' registry and loads EmbeddedBrowserWebView.dll directly. Blocking calls (BindTo, Navigate, jsRun,
 ' CapturePreview etc) spin the thread message pump until the native async
 ' completion arrives or the timeout elapses. All native callbacks land in
 ' cWebView2Callback instances which forward to the Friend sinks here
@@ -185,12 +185,14 @@ Public Event BasicAuthenticationRequested(ByVal URI As String, ByVal Challenge A
 '=========================================================================
 
 Private Declare Sub CopyMemory Lib "kernel32" Alias "RtlMoveMemory" (Destination As Any, Source As Any, ByVal Length As Long)
-Private Declare Function LoadLibrary Lib "kernel32" Alias "LoadLibraryW" (ByVal lpLibFileName As Long) As Long
+Private Declare Function LoadLibraryEx Lib "kernel32" Alias "LoadLibraryExW" (ByVal lpLibFileName As Long, ByVal hFile As Long, ByVal dwFlags As Long) As Long
+Private Declare Function RegOpenKeyEx Lib "advapi32" Alias "RegOpenKeyExW" (ByVal hKey As Long, ByVal lpSubKey As Long, ByVal ulOptions As Long, ByVal samDesired As Long, phkResult As Long) As Long
+Private Declare Function RegQueryValueEx Lib "advapi32" Alias "RegQueryValueExW" (ByVal hKey As Long, ByVal lpValueName As Long, ByVal lpReserved As Long, lpType As Long, lpData As Any, lpcbData As Long) As Long
+Private Declare Function RegCloseKey Lib "advapi32" (ByVal hKey As Long) As Long
 Private Declare Function GetClientRect Lib "user32" (ByVal hWnd As Long, lpRect As APIRECT) As Long
 Private Declare Function SysReAllocString Lib "oleaut32" (ByVal pBSTR As Long, ByVal lpsz As Long) As Long
 Private Declare Sub CoTaskMemFree Lib "ole32" (ByVal pv As Long)
-Private Declare Function CreateCoreWebView2EnvironmentWithOptions Lib "WebView2Loader" (ByVal browserExecutableFolder As Long, ByVal userDataFolder As Long, ByVal environmentOptions As Long, ByVal environmentCreatedHandler As Long) As Long
-Private Declare Function GetAvailableCoreWebView2BrowserVersionString Lib "WebView2Loader" (ByVal browserExecutableFolder As Long, versionInfo As Long) As Long
+Private Declare Function CreateWebViewEnvironmentWithOptionsInternal Lib "EmbeddedBrowserWebView" (ByVal bCheckRunning As Long, ByVal lRuntimeType As Long, ByVal lpszUserDataFolder As Long, ByVal pEnvironmentOptions As Long, ByVal pEnvironmentCreatedHandler As Long) As Long
 Private Declare Function QueryPerformanceCounter Lib "kernel32" (lpPerformanceCount As Currency) As Long
 Private Declare Function QueryPerformanceFrequency Lib "kernel32" (lpFrequency As Currency) As Long
 Private Declare Sub Sleep Lib "kernel32" (ByVal dwMilliseconds As Long)
@@ -908,13 +910,20 @@ Public Sub OpenDevToolsWindow()
 End Sub
 
 Public Function GetMostRecentInstallPath(Optional ByVal EdgeChannel As String = "EdgeWebView", Optional VersionString As String) As String
-    Dim lPtr            As Long
+    Dim sVer            As String
+    Dim sInstallDir     As String
+    Dim sDllPath        As String
     Dim sPath           As String
 
     On Error GoTo EH
-    If pvEnsureLoader() Then
-        If GetAvailableCoreWebView2BrowserVersionString(0, lPtr) >= 0 Then
-            VersionString = pvToString(lPtr)
+    If pvFindWebView2Runtime(sVer, sInstallDir, sDllPath) Then
+        VersionString = sVer
+        If StrComp(EdgeChannel, "EdgeWebView", vbTextCompare) = 0 Then
+            sPath = sInstallDir & "\" & sVer
+            If FileExists(sPath) Then
+                GetMostRecentInstallPath = sPath
+                Exit Function
+            End If
         End If
     End If
     If LenB(VersionString) <> 0 Then
@@ -1879,16 +1888,25 @@ End Sub
 Private Function pvCreateWebView2Environment( _
             sBrowserExecutableFolder As String, _
             ByVal sUserDataFolder As String, _
-            oOptions As IVBWebView2EnvironmentOptions, _
+            oOptions As cWebView2Callback, _
             oHandler As IVBWebView2CreateEnvironmentCompletedHandler) As Long
     Const E_MOD_NOT_FOUND               As Long = &H8007007E
+    Dim sVersion        As String
+    Dim bFixedVersion   As Boolean
+    Dim oEnvOptions     As IVBWebView2EnvironmentOptions
+    Dim lCheckRunning   As Long
+    Dim lRuntimeType    As Long
 
     On Error GoTo EH
-    '--- fail fast so a missing loader is not masked as BindTo timeout
-    If Not pvEnsureLoader() Then
+    '--- fail fast so a missing runtime is not masked as BindTo timeout
+    If Not pvEnsureEmbeddedDll(sBrowserExecutableFolder, sVersion, bFixedVersion) Then
         pvCreateWebView2Environment = E_MOD_NOT_FOUND
         Exit Function
     End If
+    If LenB(sVersion) <> 0 Then
+        oOptions.TargetCompatibleBrowserVersion = sVersion
+    End If
+    Set oEnvOptions = oOptions
     '--- match RC6's default user data folder (%LOCALAPPDATA%\<EXEName>) instead
     '--- of the native default of "<exe>.WebView2" next to the executable
     If LenB(sUserDataFolder) = 0 Then
@@ -1906,7 +1924,14 @@ Private Function pvCreateWebView2Environment( _
             sUserDataFolder = sUserDataFolder & UCase$(App.EXEName)
         End If
     End If
-    pvCreateWebView2Environment = CreateCoreWebView2EnvironmentWithOptions(StrPtr(sBrowserExecutableFolder), StrPtr(sUserDataFolder), ObjPtr(oOptions), ObjPtr(oHandler))
+    If bFixedVersion Then
+        lCheckRunning = 0
+        lRuntimeType = 1
+    Else
+        lCheckRunning = 1
+        lRuntimeType = 0
+    End If
+    pvCreateWebView2Environment = CreateWebViewEnvironmentWithOptionsInternal(lCheckRunning, lRuntimeType, StrPtr(sUserDataFolder), ObjPtr(oEnvOptions), ObjPtr(oHandler))
     Exit Function
 EH:
     pvCreateWebView2Environment = Err.Number
@@ -1996,24 +2021,112 @@ Private Function pvNextToken() As Currency
     pvNextToken = m_cTokenSeq
 End Function
 
-Private Function pvEnsureLoader() As Boolean
-    Dim sBase           As String
-    Dim sLoader         As String
+Private Function pvRegReadString(ByVal hRoot As Long, ByVal sSubKey As String, ByVal sValueName As String, Optional ByVal lSamExtra As Long) As String
+    Const KEY_READ                      As Long = &H20019
+    Const REG_SZ                        As Long = 1
+    Const REG_EXPAND_SZ                 As Long = 2
+    Dim hKey            As Long
+    Dim lType           As Long
+    Dim lSize           As Long
+    Dim sBuf            As String
+    Dim lNullPos        As Long
 
-    If GetModuleHandle("WebView2Loader.dll") <> 0 Then
-        pvEnsureLoader = True
+    If RegOpenKeyEx(hRoot, StrPtr(sSubKey), 0, KEY_READ Or lSamExtra, hKey) <> 0 Then
         Exit Function
     End If
-    sBase = App.Path
-    If Right$(sBase, 1) <> "\" Then
-        sBase = sBase & "\"
+    If RegQueryValueEx(hKey, StrPtr(sValueName), 0, lType, ByVal 0&, lSize) = 0 Then
+        If (lType = REG_SZ Or lType = REG_EXPAND_SZ) And lSize >= 2 Then
+            sBuf = String$((lSize \ 2) + 1, vbNullChar)
+            If RegQueryValueEx(hKey, StrPtr(sValueName), 0, lType, ByVal StrPtr(sBuf), lSize) = 0 Then
+                lNullPos = InStr(sBuf, vbNullChar)
+                If lNullPos > 0 Then
+                    pvRegReadString = Left$(sBuf, lNullPos - 1)
+                Else
+                    pvRegReadString = sBuf
+                End If
+            End If
+        End If
     End If
-    sLoader = LocateFile(sBase & "External\WebView2Loader.dll")
-    If LenB(sLoader) <> 0 Then
-        pvEnsureLoader = (LoadLibrary(StrPtr(sLoader)) <> 0)
+    Call RegCloseKey(hKey)
+End Function
+
+Private Function pvFindWebView2Runtime(ByRef sVersion As String, ByRef sInstallDir As String, ByRef sDllPath As String) As Boolean
+    Const HKEY_CURRENT_USER             As Long = &H80000001
+    Const HKEY_LOCAL_MACHINE            As Long = &H80000002
+    Const KEY_WOW64_64KEY               As Long = &H100
+    Const KEY_WOW64_32KEY               As Long = &H200
+    Const WV2_SUBKEY                    As String = "SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    Dim aRoots(0 To 2)  As Long
+    Dim aFlags(0 To 2)  As Long
+    Dim lIdx            As Long
+    Dim sVer            As String
+    Dim sLoc            As String
+    Dim sCandidate      As String
+
+    aRoots(0) = HKEY_LOCAL_MACHINE: aFlags(0) = KEY_WOW64_32KEY
+    aRoots(1) = HKEY_CURRENT_USER:  aFlags(1) = 0
+    aRoots(2) = HKEY_LOCAL_MACHINE: aFlags(2) = KEY_WOW64_64KEY
+
+    For lIdx = 0 To 2
+        sVer = Trim$(pvRegReadString(aRoots(lIdx), WV2_SUBKEY, "pv", aFlags(lIdx)))
+        If LenB(sVer) <> 0 And sVer <> "0.0.0.0" Then
+            sLoc = Trim$(pvRegReadString(aRoots(lIdx), WV2_SUBKEY, "location", aFlags(lIdx)))
+            If LenB(sLoc) = 0 Then
+                If aRoots(lIdx) = HKEY_CURRENT_USER Then
+                    sLoc = Environ$("LOCALAPPDATA") & "\Microsoft\EdgeWebView\Application"
+                Else
+                    sLoc = Environ$("ProgramFiles(x86)")
+                    If LenB(sLoc) = 0 Then
+                        sLoc = Environ$("ProgramFiles")
+                    End If
+                    sLoc = sLoc & "\Microsoft\EdgeWebView\Application"
+                End If
+            End If
+            Do While LenB(sLoc) <> 0 And Right$(sLoc, 1) = "\"
+                sLoc = Left$(sLoc, Len(sLoc) - 1)
+            Loop
+            sCandidate = sLoc & "\" & sVer & "\EBWebView\x86\EmbeddedBrowserWebView.dll"
+            If FileExists(sCandidate) Then
+                sVersion = sVer
+                sInstallDir = sLoc
+                sDllPath = sCandidate
+                pvFindWebView2Runtime = True
+                Exit Function
+            End If
+        End If
+    Next
+End Function
+
+Private Function pvEnsureEmbeddedDll(ByVal sBrowserExecutableFolder As String, ByRef sVersion As String, ByRef bFixedVersion As Boolean) As Boolean
+    Const LOAD_WITH_ALTERED_SEARCH_PATH As Long = &H8
+    Dim sFolder         As String
+    Dim sInstallDir     As String
+    Dim sDll            As String
+
+    If LenB(sBrowserExecutableFolder) <> 0 Then
+        bFixedVersion = True
+        sFolder = sBrowserExecutableFolder
+        Do While LenB(sFolder) <> 0 And Right$(sFolder, 1) = "\"
+            sFolder = Left$(sFolder, Len(sFolder) - 1)
+        Loop
+        sDll = sFolder & "\EBWebView\x86\EmbeddedBrowserWebView.dll"
+        If Not FileExists(sDll) Then
+            sDll = sFolder & "\EmbeddedBrowserWebView.dll"
+        End If
+        If Not FileExists(sDll) Then
+            Exit Function
+        End If
     Else
-        pvEnsureLoader = (LoadLibrary(StrPtr("WebView2Loader.dll")) <> 0)
+        bFixedVersion = False
+        If Not pvFindWebView2Runtime(sVersion, sInstallDir, sDll) Then
+            Exit Function
+        End If
     End If
+    If GetModuleHandle("EmbeddedBrowserWebView.dll") <> 0 Then
+        pvEnsureEmbeddedDll = True
+        Exit Function
+    End If
+    pvEnsureEmbeddedDll = (LoadLibraryEx(StrPtr(sDll), 0, LOAD_WITH_ALTERED_SEARCH_PATH) <> 0)
 End Function
 
 Private Function pvClearBrowsingData(ByVal lDataKinds As Long, ByVal dblStartTime As Double, ByVal dblEndTime As Double, ByVal dblTimeout As Double, Optional ByVal UseTimeRange As Boolean, Optional ByVal UseAll As Boolean) As Variant
